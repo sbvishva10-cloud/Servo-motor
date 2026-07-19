@@ -1,0 +1,154 @@
+#include "main.h"
+#include "lcd_i2c.h"
+#include <stdio.h>  // Required for sprintf
+
+// 1. Tell the compiler what peripherals we are using
+I2C_HandleTypeDef hi2c1;
+TIM_HandleTypeDef htim2;
+
+// 2. Variables for our stopwatch
+volatile uint8_t  buttonState = 0; // 0 = Reset, 1 = Running, 2 = Stopped
+volatile uint16_t ms = 0;
+volatile uint8_t  sec = 0;
+volatile uint8_t  min = 0;
+
+// 3. Prototypes (This tells the compiler these functions exist down below)
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_I2C1_Init(void);
+static void MX_TIM2_Init(void);
+
+int main(void)
+{
+  // Initialize the basic hardware
+  HAL_Init();
+  SystemClock_Config(); // Now sets clock to 64MHz properly
+  MX_GPIO_Init();
+  MX_I2C1_Init();
+  MX_TIM2_Init();
+
+  // Initialize the LCD screen
+  LCD_Init();
+  LCD_Clear();
+
+  // Start the timer interrupt
+  HAL_TIM_Base_Start_IT(&htim2);
+
+  char row_buffer[17]; // 16 characters + null terminator
+
+  while (1)
+  {
+      // --- ROW 1: DISPLAY THE TIME (00:00.000) ---
+      LCD_SetCursor(0, 0);
+      sprintf(row_buffer, "%02d:%02d.%03d      ", min, sec, ms);
+      LCD_Send_String(row_buffer);
+
+      // --- ROW 2: DISPLAY THE STATUS (0, 1, or 2) ---
+      LCD_SetCursor(1, 0);
+      sprintf(row_buffer, "Status: %d       ", buttonState);
+      LCD_Send_String(row_buffer);
+
+      HAL_Delay(100);
+  }
+}
+
+// 4. Clock Interrupt Handler (Runs every 1ms)
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+    if(htim->Instance == TIM2)
+    {
+        if(buttonState == 1)
+        {
+            ms++;
+            // FIXED: Changed from 100 to 1000 so seconds transition accurately
+            if(ms >= 1000)
+            {
+                ms = 0;
+                sec++;
+                if(sec >= 60)
+                {
+                    sec = 0;
+                    min++;
+                }
+            }
+        }
+    }
+}
+
+// 5. Button Press Handler
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+    if(GPIO_Pin == GPIO_PIN_13)
+    {
+        static uint32_t last_press = 0;
+        if ((HAL_GetTick() - last_press) > 200)
+        {
+            buttonState++;
+            if(buttonState > 2)
+            {
+                buttonState = 0;
+                min = 0;
+                sec = 0;
+                ms = 0;
+            }
+            last_press = HAL_GetTick();
+        }
+    }
+}
+
+// 6. Clock Configuration (Configures standard STM32F103 64MHz Clock Tree)
+void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
+  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL16;
+  HAL_RCC_OscConfig(&RCC_OscInitStruct);
+
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+  HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2);
+}
+
+static void MX_GPIO_Init(void)
+{
+  __HAL_RCC_GPIOC_CLK_ENABLE();
+
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  GPIO_InitStruct.Pin = GPIO_PIN_13;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
+}
+
+static void MX_I2C1_Init(void)
+{
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.ClockSpeed = 100000;
+  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  HAL_I2C_Init(&hi2c1);
+}
+
+static void MX_TIM2_Init(void)
+{
+  htim2.Instance = TIM2;
+  // Based on the 64MHz clock speed, this triggers exactly every 1ms
+  htim2.Init.Prescaler = 63;
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 999;
+  HAL_TIM_Base_Init(&htim2);
+}
